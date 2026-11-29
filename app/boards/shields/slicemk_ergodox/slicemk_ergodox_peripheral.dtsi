@@ -4,10 +4,6 @@
     /delete-node/ direct;
 };
 
-&kscan1 {
-    wakeup-source;
-};
-
 / {
     behaviors {
         peripheral_soft_off: peripheral_soft_off {
@@ -26,10 +22,5 @@
             column = <0>;
             bindings = <&peripheral_soft_off>;
         };
-    };
-
-    soft_off_wakers {
-        compatible = "zmk,soft-off-wakeup-sources";
-        wakeup-sources = <&kscan1>;
     };
 };
