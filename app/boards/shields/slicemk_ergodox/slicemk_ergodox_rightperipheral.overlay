@@ -1,1 +1,2 @@
 #include "slicemk_ergodox_right.dtsi"
+#include "slicemk_ergodox_peripheral.dtsi"
