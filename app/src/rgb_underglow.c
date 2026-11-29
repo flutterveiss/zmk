@@ -66,17 +66,22 @@ static struct led_rgb pixels[STRIP_NUM_PIXELS];
 
 static struct rgb_underglow_state state;
 
+K_MUTEX_DEFINE(underglow_transition_mutex);
+K_MUTEX_DEFINE(underglow_render_mutex);
+
 #if IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW_EXT_POWER)
 static const struct device *const ext_power = DEVICE_DT_GET(DT_INST(0, zmk_ext_power_generic));
 #endif
 
 static struct zmk_led_hsb hsb_scale_min_max(struct zmk_led_hsb hsb) {
+    hsb.b = MIN(hsb.b, BRT_MAX);
     hsb.b = CONFIG_ZMK_RGB_UNDERGLOW_BRT_MIN +
             (CONFIG_ZMK_RGB_UNDERGLOW_BRT_MAX - CONFIG_ZMK_RGB_UNDERGLOW_BRT_MIN) * hsb.b / BRT_MAX;
     return hsb;
 }
 
 static struct zmk_led_hsb hsb_scale_zero_max(struct zmk_led_hsb hsb) {
+    hsb.b = MIN(hsb.b, BRT_MAX);
     hsb.b = hsb.b * CONFIG_ZMK_RGB_UNDERGLOW_BRT_MAX / BRT_MAX;
     return hsb;
 }
@@ -175,7 +180,7 @@ static void zmk_rgb_underglow_effect_swirl(void) {
     state.animation_step = state.animation_step % HUE_MAX;
 }
 
-static void zmk_rgb_underglow_tick(struct k_work *work) {
+static int zmk_rgb_underglow_render(void) {
     switch (state.current_effect) {
     case UNDERGLOW_EFFECT_SOLID:
         zmk_rgb_underglow_effect_solid();
@@ -195,6 +200,34 @@ static void zmk_rgb_underglow_tick(struct k_work *work) {
     if (err < 0) {
         LOG_ERR("Failed to update the RGB strip (%d)", err);
     }
+
+    return err;
+}
+
+static int zmk_rgb_underglow_write_black(void) {
+    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
+        pixels[i] = (struct led_rgb){r : 0, g : 0, b : 0};
+    }
+
+    int err = led_strip_update_rgb(led_strip, pixels, STRIP_NUM_PIXELS);
+    if (err < 0) {
+        LOG_ERR("Failed to clear the RGB strip (%d)", err);
+        return err;
+    }
+
+    /* Keep the final encoded data/reset bits low through the WS2812 latch interval. */
+    k_busy_wait(80);
+    return 0;
+}
+
+static void zmk_rgb_underglow_tick(struct k_work *work) {
+    k_mutex_lock(&underglow_render_mutex, K_FOREVER);
+
+    if (state.on) {
+        zmk_rgb_underglow_render();
+    }
+
+    k_mutex_unlock(&underglow_render_mutex);
 }
 
 K_WORK_DEFINE(underglow_tick_work, zmk_rgb_underglow_tick);
@@ -221,8 +254,18 @@ static int rgb_settings_set(const char *name, size_t len, settings_read_cb read_
 
         rc = read_cb(cb_arg, &state, sizeof(state));
         if (rc >= 0) {
+            state.color.h %= HUE_MAX;
+            state.color.s = MIN(state.color.s, SAT_MAX);
+            state.color.b = MIN(state.color.b, BRT_MAX);
+            state.animation_speed = CLAMP(state.animation_speed, 1, 5);
+            if (state.current_effect >= UNDERGLOW_EFFECT_NUMBER) {
+                state.current_effect = CONFIG_ZMK_RGB_UNDERGLOW_EFF_START;
+            }
+            state.animation_step = 0;
+
             if (state.on) {
-                k_timer_start(&underglow_tick, K_NO_WAIT, K_MSEC(50));
+                state.on = false;
+                return zmk_rgb_underglow_on();
             }
 
             return 0;
@@ -237,7 +280,11 @@ static int rgb_settings_set(const char *name, size_t len, settings_read_cb read_
 SETTINGS_STATIC_HANDLER_DEFINE(rgb_underglow, "rgb/underglow", NULL, rgb_settings_set, NULL, NULL);
 
 static void zmk_rgb_underglow_save_state_work(struct k_work *_work) {
-    settings_save_one("rgb/underglow/state", &state, sizeof(state));
+    k_mutex_lock(&underglow_render_mutex, K_FOREVER);
+    struct rgb_underglow_state saved_state = state;
+    k_mutex_unlock(&underglow_render_mutex);
+
+    settings_save_one("rgb/underglow/state", &saved_state, sizeof(saved_state));
 }
 
 static struct k_work_delayable underglow_save_work;
@@ -274,7 +321,8 @@ static int zmk_rgb_underglow_init(void) {
 #endif
 
     if (state.on) {
-        k_timer_start(&underglow_tick, K_NO_WAIT, K_MSEC(50));
+        state.on = false;
+        return zmk_rgb_underglow_on();
     }
 
     return 0;
@@ -293,7 +341,9 @@ int zmk_rgb_underglow_get_state(bool *on_off) {
     if (!led_strip)
         return -ENODEV;
 
+    k_mutex_lock(&underglow_render_mutex, K_FOREVER);
     *on_off = state.on;
+    k_mutex_unlock(&underglow_render_mutex);
     return 0;
 }
 
@@ -301,55 +351,107 @@ int zmk_rgb_underglow_on(void) {
     if (!led_strip)
         return -ENODEV;
 
+    k_mutex_lock(&underglow_transition_mutex, K_FOREVER);
+    k_timer_stop(&underglow_tick);
+
+    k_mutex_lock(&underglow_render_mutex, K_FOREVER);
+    state.on = false;
+    k_mutex_unlock(&underglow_render_mutex);
+
+    struct k_work_sync sync;
+    k_work_cancel_sync(&underglow_tick_work, &sync);
+
+    k_mutex_lock(&underglow_render_mutex, K_FOREVER);
+
 #if IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW_EXT_POWER)
     if (ext_power != NULL) {
         int rc = ext_power_enable(ext_power);
         if (rc != 0) {
             LOG_ERR("Unable to enable EXT_POWER: %d", rc);
+            k_mutex_unlock(&underglow_render_mutex);
+            k_mutex_unlock(&underglow_transition_mutex);
+            return rc;
         }
     }
 #endif
 
-    state.on = true;
+    int rc = zmk_rgb_underglow_write_black();
+    if (rc < 0) {
+#if IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW_EXT_POWER)
+        if (ext_power != NULL) {
+            ext_power_disable(ext_power);
+        }
+#endif
+        k_mutex_unlock(&underglow_render_mutex);
+        k_mutex_unlock(&underglow_transition_mutex);
+        return rc;
+    }
+
     state.animation_step = 0;
-    k_timer_start(&underglow_tick, K_NO_WAIT, K_MSEC(50));
+    rc = zmk_rgb_underglow_render();
+    if (rc < 0) {
+#if IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW_EXT_POWER)
+        if (ext_power != NULL) {
+            ext_power_disable(ext_power);
+        }
+#endif
+        k_mutex_unlock(&underglow_render_mutex);
+        k_mutex_unlock(&underglow_transition_mutex);
+        return rc;
+    }
+
+    state.on = true;
+    k_mutex_unlock(&underglow_render_mutex);
+
+    k_timer_start(&underglow_tick, K_MSEC(50), K_MSEC(50));
+
+    k_mutex_unlock(&underglow_transition_mutex);
 
     return zmk_rgb_underglow_save_state();
 }
-
-static void zmk_rgb_underglow_off_handler(struct k_work *work) {
-    for (int i = 0; i < STRIP_NUM_PIXELS; i++) {
-        pixels[i] = (struct led_rgb){r : 0, g : 0, b : 0};
-    }
-
-    led_strip_update_rgb(led_strip, pixels, STRIP_NUM_PIXELS);
-}
-
-K_WORK_DEFINE(underglow_off_work, zmk_rgb_underglow_off_handler);
 
 int zmk_rgb_underglow_off(void) {
     if (!led_strip)
         return -ENODEV;
 
+    k_mutex_lock(&underglow_transition_mutex, K_FOREVER);
+    k_timer_stop(&underglow_tick);
+
+    k_mutex_lock(&underglow_render_mutex, K_FOREVER);
+    state.on = false;
+    k_mutex_unlock(&underglow_render_mutex);
+
+    struct k_work_sync sync;
+    k_work_cancel_sync(&underglow_tick_work, &sync);
+
+    k_mutex_lock(&underglow_render_mutex, K_FOREVER);
+    int rc = zmk_rgb_underglow_write_black();
+
 #if IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW_EXT_POWER)
     if (ext_power != NULL) {
-        int rc = ext_power_disable(ext_power);
-        if (rc != 0) {
-            LOG_ERR("Unable to disable EXT_POWER: %d", rc);
+        int power_rc = ext_power_disable(ext_power);
+        if (power_rc != 0) {
+            LOG_ERR("Unable to disable EXT_POWER: %d", power_rc);
+            if (rc == 0) {
+                rc = power_rc;
+            }
         }
     }
 #endif
 
-    k_work_submit_to_queue(zmk_workqueue_lowprio_work_q(), &underglow_off_work);
+    k_mutex_unlock(&underglow_render_mutex);
+    k_mutex_unlock(&underglow_transition_mutex);
 
-    k_timer_stop(&underglow_tick);
-    state.on = false;
-
-    return zmk_rgb_underglow_save_state();
+    int save_rc = zmk_rgb_underglow_save_state();
+    return rc < 0 ? rc : save_rc;
 }
 
 int zmk_rgb_underglow_calc_effect(int direction) {
-    return (state.current_effect + UNDERGLOW_EFFECT_NUMBER + direction) % UNDERGLOW_EFFECT_NUMBER;
+    k_mutex_lock(&underglow_render_mutex, K_FOREVER);
+    int effect =
+        (state.current_effect + UNDERGLOW_EFFECT_NUMBER + direction) % UNDERGLOW_EFFECT_NUMBER;
+    k_mutex_unlock(&underglow_render_mutex);
+    return effect;
 }
 
 int zmk_rgb_underglow_select_effect(int effect) {
@@ -360,8 +462,10 @@ int zmk_rgb_underglow_select_effect(int effect) {
         return -EINVAL;
     }
 
+    k_mutex_lock(&underglow_render_mutex, K_FOREVER);
     state.current_effect = effect;
     state.animation_step = 0;
+    k_mutex_unlock(&underglow_render_mutex);
 
     return zmk_rgb_underglow_save_state();
 }
@@ -371,7 +475,9 @@ int zmk_rgb_underglow_cycle_effect(int direction) {
 }
 
 int zmk_rgb_underglow_toggle(void) {
-    return state.on ? zmk_rgb_underglow_off() : zmk_rgb_underglow_on();
+    bool on;
+    int rc = zmk_rgb_underglow_get_state(&on);
+    return rc < 0 ? rc : (on ? zmk_rgb_underglow_off() : zmk_rgb_underglow_on());
 }
 
 int zmk_rgb_underglow_set_hsb(struct zmk_led_hsb color) {
@@ -379,13 +485,17 @@ int zmk_rgb_underglow_set_hsb(struct zmk_led_hsb color) {
         return -ENOTSUP;
     }
 
+    k_mutex_lock(&underglow_render_mutex, K_FOREVER);
     state.color = color;
+    k_mutex_unlock(&underglow_render_mutex);
 
     return 0;
 }
 
 struct zmk_led_hsb zmk_rgb_underglow_calc_hue(int direction) {
+    k_mutex_lock(&underglow_render_mutex, K_FOREVER);
     struct zmk_led_hsb color = state.color;
+    k_mutex_unlock(&underglow_render_mutex);
 
     color.h += HUE_MAX + (direction * CONFIG_ZMK_RGB_UNDERGLOW_HUE_STEP);
     color.h %= HUE_MAX;
@@ -394,7 +504,9 @@ struct zmk_led_hsb zmk_rgb_underglow_calc_hue(int direction) {
 }
 
 struct zmk_led_hsb zmk_rgb_underglow_calc_sat(int direction) {
+    k_mutex_lock(&underglow_render_mutex, K_FOREVER);
     struct zmk_led_hsb color = state.color;
+    k_mutex_unlock(&underglow_render_mutex);
 
     int s = color.s + (direction * CONFIG_ZMK_RGB_UNDERGLOW_SAT_STEP);
     if (s < 0) {
@@ -408,7 +520,9 @@ struct zmk_led_hsb zmk_rgb_underglow_calc_sat(int direction) {
 }
 
 struct zmk_led_hsb zmk_rgb_underglow_calc_brt(int direction) {
+    k_mutex_lock(&underglow_render_mutex, K_FOREVER);
     struct zmk_led_hsb color = state.color;
+    k_mutex_unlock(&underglow_render_mutex);
 
     int b = color.b + (direction * CONFIG_ZMK_RGB_UNDERGLOW_BRT_STEP);
     color.b = CLAMP(b, 0, BRT_MAX);
@@ -420,7 +534,10 @@ int zmk_rgb_underglow_change_hue(int direction) {
     if (!led_strip)
         return -ENODEV;
 
-    state.color = zmk_rgb_underglow_calc_hue(direction);
+    struct zmk_led_hsb color = zmk_rgb_underglow_calc_hue(direction);
+    k_mutex_lock(&underglow_render_mutex, K_FOREVER);
+    state.color = color;
+    k_mutex_unlock(&underglow_render_mutex);
 
     return zmk_rgb_underglow_save_state();
 }
@@ -429,7 +546,10 @@ int zmk_rgb_underglow_change_sat(int direction) {
     if (!led_strip)
         return -ENODEV;
 
-    state.color = zmk_rgb_underglow_calc_sat(direction);
+    struct zmk_led_hsb color = zmk_rgb_underglow_calc_sat(direction);
+    k_mutex_lock(&underglow_render_mutex, K_FOREVER);
+    state.color = color;
+    k_mutex_unlock(&underglow_render_mutex);
 
     return zmk_rgb_underglow_save_state();
 }
@@ -438,7 +558,10 @@ int zmk_rgb_underglow_change_brt(int direction) {
     if (!led_strip)
         return -ENODEV;
 
-    state.color = zmk_rgb_underglow_calc_brt(direction);
+    struct zmk_led_hsb color = zmk_rgb_underglow_calc_brt(direction);
+    k_mutex_lock(&underglow_render_mutex, K_FOREVER);
+    state.color = color;
+    k_mutex_unlock(&underglow_render_mutex);
 
     return zmk_rgb_underglow_save_state();
 }
@@ -447,7 +570,10 @@ int zmk_rgb_underglow_change_spd(int direction) {
     if (!led_strip)
         return -ENODEV;
 
+    k_mutex_lock(&underglow_render_mutex, K_FOREVER);
+
     if (state.animation_speed == 1 && direction < 0) {
+        k_mutex_unlock(&underglow_render_mutex);
         return 0;
     }
 
@@ -456,6 +582,8 @@ int zmk_rgb_underglow_change_spd(int direction) {
     if (state.animation_speed > 5) {
         state.animation_speed = 5;
     }
+
+    k_mutex_unlock(&underglow_render_mutex);
 
     return zmk_rgb_underglow_save_state();
 }

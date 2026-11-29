@@ -59,6 +59,7 @@ int ext_power_save_state(void) {
 static int ext_power_generic_enable(const struct device *dev) {
     struct ext_power_generic_data *data = dev->data;
     const struct ext_power_generic_config *config = dev->config;
+    const bool was_enabled = data->status;
 
     for (int i = 0; i < config->control_gpios_count; i++) {
         const struct gpio_dt_spec *gpio = &config->control[i];
@@ -68,6 +69,11 @@ static int ext_power_generic_enable(const struct device *dev) {
         }
     }
     data->status = true;
+
+    if (!was_enabled && config->init_delay_ms) {
+        k_msleep(config->init_delay_ms);
+    }
+
     return ext_power_save_state();
 }
 
@@ -164,10 +170,6 @@ static int ext_power_generic_init(const struct device *dev) {
 
     // Enable by default. We may get disabled again once settings load.
     ext_power_enable(dev);
-
-    if (config->init_delay_ms) {
-        k_msleep(config->init_delay_ms);
-    }
 
     return 0;
 }
