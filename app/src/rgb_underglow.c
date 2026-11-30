@@ -65,6 +65,7 @@ static const struct device *led_strip;
 static struct led_rgb pixels[STRIP_NUM_PIXELS];
 
 static struct rgb_underglow_state state;
+static atomic_t shutdown_in_progress;
 
 K_MUTEX_DEFINE(underglow_transition_mutex);
 K_MUTEX_DEFINE(underglow_render_mutex);
@@ -216,14 +217,14 @@ static int zmk_rgb_underglow_write_black(void) {
     }
 
     /* Keep the final encoded data/reset bits low through the WS2812 latch interval. */
-    k_busy_wait(80);
+    k_busy_wait(300);
     return 0;
 }
 
 static void zmk_rgb_underglow_tick(struct k_work *work) {
     k_mutex_lock(&underglow_render_mutex, K_FOREVER);
 
-    if (state.on) {
+    if (state.on && !atomic_get(&shutdown_in_progress)) {
         zmk_rgb_underglow_render();
     }
 
@@ -233,7 +234,7 @@ static void zmk_rgb_underglow_tick(struct k_work *work) {
 K_WORK_DEFINE(underglow_tick_work, zmk_rgb_underglow_tick);
 
 static void zmk_rgb_underglow_tick_handler(struct k_timer *timer) {
-    if (!state.on) {
+    if (!state.on || atomic_get(&shutdown_in_progress)) {
         return;
     }
 
@@ -352,6 +353,12 @@ int zmk_rgb_underglow_on(void) {
         return -ENODEV;
 
     k_mutex_lock(&underglow_transition_mutex, K_FOREVER);
+
+    if (atomic_get(&shutdown_in_progress)) {
+        k_mutex_unlock(&underglow_transition_mutex);
+        return 0;
+    }
+
     k_timer_stop(&underglow_tick);
 
     k_mutex_lock(&underglow_render_mutex, K_FOREVER);
@@ -415,6 +422,12 @@ int zmk_rgb_underglow_off(void) {
         return -ENODEV;
 
     k_mutex_lock(&underglow_transition_mutex, K_FOREVER);
+
+    if (atomic_get(&shutdown_in_progress)) {
+        k_mutex_unlock(&underglow_transition_mutex);
+        return 0;
+    }
+
     k_timer_stop(&underglow_tick);
 
     k_mutex_lock(&underglow_render_mutex, K_FOREVER);
@@ -444,6 +457,58 @@ int zmk_rgb_underglow_off(void) {
 
     int save_rc = zmk_rgb_underglow_save_state();
     return rc < 0 ? rc : save_rc;
+}
+
+int zmk_rgb_underglow_prepare_for_shutdown(void) {
+    if (!led_strip) {
+        return -ENODEV;
+    }
+
+    k_mutex_lock(&underglow_transition_mutex, K_FOREVER);
+
+    if (atomic_get(&shutdown_in_progress)) {
+        k_mutex_unlock(&underglow_transition_mutex);
+        return 0;
+    }
+
+    atomic_set(&shutdown_in_progress, true);
+    k_timer_stop(&underglow_tick);
+
+    struct k_work_sync sync;
+    k_work_cancel_sync(&underglow_tick_work, &sync);
+
+    k_mutex_lock(&underglow_render_mutex, K_FOREVER);
+    int rc = zmk_rgb_underglow_write_black();
+
+#if IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW_EXT_POWER)
+    if (ext_power != NULL) {
+        int power_rc = ext_power_disable(ext_power);
+        if (power_rc != 0) {
+            LOG_ERR("Unable to disable EXT_POWER for shutdown: %d", power_rc);
+            if (rc == 0) {
+                rc = power_rc;
+            }
+        }
+    }
+#endif
+
+    k_mutex_unlock(&underglow_render_mutex);
+    k_mutex_unlock(&underglow_transition_mutex);
+
+    return rc;
+}
+
+int zmk_rgb_underglow_shutdown_cancelled(void) {
+    if (!led_strip) {
+        return -ENODEV;
+    }
+
+    k_mutex_lock(&underglow_transition_mutex, K_FOREVER);
+    bool restore = atomic_get(&shutdown_in_progress) && state.on;
+    atomic_set(&shutdown_in_progress, false);
+    k_mutex_unlock(&underglow_transition_mutex);
+
+    return restore ? zmk_rgb_underglow_on() : 0;
 }
 
 int zmk_rgb_underglow_calc_effect(int direction) {

@@ -17,6 +17,10 @@ LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
 #include <zmk/endpoints.h>
 
+#if IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW)
+#include <zmk/rgb_underglow.h>
+#endif
+
 // Reimplement some of the device work from Zephyr PM to work with the new `sys_poweroff` API.
 // TODO: Tweak this to smarter runtime PM of subsystems on sleep.
 
@@ -88,6 +92,15 @@ const struct device *soft_off_wakeup_sources[] = {
 #endif
 
 int zmk_pm_soft_off(void) {
+#if IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW)
+    int rgb_err = zmk_rgb_underglow_prepare_for_shutdown();
+    if (rgb_err < 0) {
+        LOG_ERR("Failed to prepare RGB underglow for soft off (%d)", rgb_err);
+        zmk_rgb_underglow_shutdown_cancelled();
+        return rgb_err;
+    }
+#endif
+
 #if IS_ENABLED(CONFIG_PM_DEVICE)
     size_t device_count;
     const struct device *devs;
@@ -126,6 +139,9 @@ int zmk_pm_soft_off(void) {
     int err = zmk_pm_suspend_devices();
     if (err < 0) {
         zmk_pm_resume_devices();
+#if IS_ENABLED(CONFIG_ZMK_RGB_UNDERGLOW)
+        zmk_rgb_underglow_shutdown_cancelled();
+#endif
         return err;
     }
 

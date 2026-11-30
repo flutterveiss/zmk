@@ -27,3 +27,5 @@ int zmk_rgb_underglow_change_sat(int direction);
 int zmk_rgb_underglow_change_brt(int direction);
 int zmk_rgb_underglow_change_spd(int direction);
 int zmk_rgb_underglow_set_hsb(struct zmk_led_hsb color);
+int zmk_rgb_underglow_prepare_for_shutdown(void);
+int zmk_rgb_underglow_shutdown_cancelled(void);
