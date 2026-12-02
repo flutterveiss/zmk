@@ -72,6 +72,41 @@ static struct led_rgb scale_rgb(struct led_rgb color, uint8_t selected_brightnes
     return color;
 }
 
+#define BREATHE_ENVELOPE_MAX 0x7FFFU
+#define BREATHE_ENVELOPE_REST ((BREATHE_ENVELOPE_MAX * 15U + 50U) / 100U)
+
+static uint16_t smooth_breathe_envelope(uint16_t phase) {
+    uint32_t progress = phase < 0x8000U ? phase : UINT16_MAX - phase;
+    uint32_t divisor = BREATHE_ENVELOPE_MAX * BREATHE_ENVELOPE_MAX;
+    uint64_t numerator =
+        (uint64_t)progress * progress * (3U * BREATHE_ENVELOPE_MAX - 2U * progress);
+    uint32_t smoothstep = (numerator + divisor / 2U) / divisor;
+
+    return BREATHE_ENVELOPE_REST +
+           ((BREATHE_ENVELOPE_MAX - BREATHE_ENVELOPE_REST) * smoothstep +
+            BREATHE_ENVELOPE_MAX / 2U) /
+               BREATHE_ENVELOPE_MAX;
+}
+
+static struct led_rgb scale_rgb_breathe(struct led_rgb color, uint8_t selected_brightness,
+                                        uint8_t minimum_brightness, uint8_t maximum_brightness,
+                                        uint16_t envelope) {
+    if (selected_brightness == 0) {
+        return (struct led_rgb){0};
+    }
+
+    uint32_t minimum = MIN(minimum_brightness, 100);
+    uint32_t maximum = MAX(minimum, MIN(maximum_brightness, 100));
+    uint32_t level =
+        minimum + (maximum - minimum) * MIN(selected_brightness, 100) / 100U;
+    uint32_t divisor = 100U * BREATHE_ENVELOPE_MAX;
+
+    color.r = ((uint32_t)color.r * level * envelope + divisor / 2U) / divisor;
+    color.g = ((uint32_t)color.g * level * envelope + divisor / 2U) / divisor;
+    color.b = ((uint32_t)color.b * level * envelope + divisor / 2U) / divisor;
+    return color;
+}
+
 void zmk_rgb_effect_palette_cycle(struct led_rgb *pixels, size_t count,
                                   const struct zmk_rgb_palette *palette, uint16_t phase,
                                   uint8_t selected_brightness, uint8_t minimum_brightness,
@@ -89,11 +124,10 @@ void zmk_rgb_effect_palette_breathe(struct led_rgb *pixels, size_t count,
                                     const struct zmk_rgb_palette *palette, uint16_t phase,
                                     uint8_t selected_brightness, uint8_t minimum_brightness,
                                     uint8_t maximum_brightness) {
-    uint32_t triangle = phase < 0x8000U ? phase : UINT16_MAX - phase;
-    uint8_t envelope = triangle * 100U / 0x7FFFU;
-    struct led_rgb color = scale_rgb(zmk_rgb_palette_interpolate(palette, phase),
-                                     selected_brightness, minimum_brightness, maximum_brightness,
-                                     envelope);
+    uint16_t envelope = smooth_breathe_envelope(phase);
+    struct led_rgb color =
+        scale_rgb_breathe(zmk_rgb_palette_interpolate(palette, phase), selected_brightness,
+                          minimum_brightness, maximum_brightness, envelope);
 
     for (size_t i = 0; i < count; i++) {
         pixels[i] = color;

@@ -213,7 +213,7 @@ static void zmk_rgb_underglow_effect_sakura_breath(void) {
                                    state.animation_step, state.color.b,
                                    CONFIG_ZMK_RGB_UNDERGLOW_BRT_MIN,
                                    CONFIG_ZMK_RGB_UNDERGLOW_BRT_MAX);
-    state.animation_step += state.animation_speed * 64U;
+    state.animation_step += state.animation_speed * 182U;
 }
 
 static void zmk_rgb_underglow_effect_trans_wave(void) {
