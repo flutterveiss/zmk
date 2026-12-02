@@ -20,6 +20,17 @@
 #define RGB_EFS_CMD 13
 #define RGB_COLOR_HSB_CMD 14
 
+#define RGB_EFFECT_SOLID 0
+#define RGB_EFFECT_BREATHE 1
+#define RGB_EFFECT_SPECTRUM 2
+#define RGB_EFFECT_SWIRL 3
+#define RGB_EFFECT_MAGICAL_GIRL 4
+#define RGB_EFFECT_SAKURA_BREATH 5
+#define RGB_EFFECT_TRANS_WAVE 6
+#define RGB_EFFECT_AURORA 7
+#define RGB_EFFECT_SPRINKLES 8
+#define RGB_EFFECT_LED_DIAGNOSTIC 9
+
 #define RGB_TOG RGB_TOG_CMD 0
 #define RGB_ON RGB_ON_CMD 0
 #define RGB_OFF RGB_OFF_CMD 0
@@ -33,6 +44,7 @@
 #define RGB_SPD RGB_SPD_CMD 0
 #define RGB_EFF RGB_EFF_CMD 0
 #define RGB_EFR RGB_EFR_CMD 0
+#define RGB_EFS(effect) RGB_EFS_CMD effect
 #define RGB_COLOR_HSB_VAL(h, s, v) (((h) << 16) + ((s) << 8) + (v))
 #define RGB_COLOR_HSB(h, s, v) RGB_COLOR_HSB_CMD##(RGB_COLOR_HSB_VAL(h, s, v))
 #define RGB_COLOR_HSV RGB_COLOR_HSB

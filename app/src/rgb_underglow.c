@@ -26,6 +26,10 @@
 #include <zmk/events/usb_conn_state_changed.h>
 #include <zmk/workqueue.h>
 
+#include <dt-bindings/zmk/rgb.h>
+
+#include "rgb_underglow_effects.h"
+
 LOG_MODULE_DECLARE(zmk, CONFIG_ZMK_LOG_LEVEL);
 
 #if !DT_HAS_CHOSEN(zmk_underglow)
@@ -45,12 +49,27 @@ BUILD_ASSERT(CONFIG_ZMK_RGB_UNDERGLOW_BRT_MIN <= CONFIG_ZMK_RGB_UNDERGLOW_BRT_MA
              "ERROR: RGB underglow maximum brightness is less than minimum brightness");
 
 enum rgb_underglow_effect {
-    UNDERGLOW_EFFECT_SOLID,
-    UNDERGLOW_EFFECT_BREATHE,
-    UNDERGLOW_EFFECT_SPECTRUM,
-    UNDERGLOW_EFFECT_SWIRL,
+    UNDERGLOW_EFFECT_SOLID = RGB_EFFECT_SOLID,
+    UNDERGLOW_EFFECT_BREATHE = RGB_EFFECT_BREATHE,
+    UNDERGLOW_EFFECT_SPECTRUM = RGB_EFFECT_SPECTRUM,
+    UNDERGLOW_EFFECT_SWIRL = RGB_EFFECT_SWIRL,
+    UNDERGLOW_EFFECT_MAGICAL_GIRL = RGB_EFFECT_MAGICAL_GIRL,
+    UNDERGLOW_EFFECT_SAKURA_BREATH = RGB_EFFECT_SAKURA_BREATH,
+    UNDERGLOW_EFFECT_TRANS_WAVE = RGB_EFFECT_TRANS_WAVE,
+    UNDERGLOW_EFFECT_AURORA = RGB_EFFECT_AURORA,
+    UNDERGLOW_EFFECT_SPRINKLES = RGB_EFFECT_SPRINKLES,
+    UNDERGLOW_EFFECT_LED_DIAGNOSTIC = RGB_EFFECT_LED_DIAGNOSTIC,
     UNDERGLOW_EFFECT_NUMBER // Used to track number of underglow effects
 };
+
+BUILD_ASSERT(UNDERGLOW_EFFECT_NUMBER == RGB_EFFECT_LED_DIAGNOSTIC + 1,
+             "RGB effect IDs must remain contiguous");
+
+#if defined(CONFIG_SHIELD_SLICEMK_ERGODOX_RIGHTPERIPHERAL)
+#define UNDERGLOW_GLOBAL_PIXEL_OFFSET STRIP_NUM_PIXELS
+#else
+#define UNDERGLOW_GLOBAL_PIXEL_OFFSET 0
+#endif
 
 struct rgb_underglow_state {
     struct zmk_led_hsb color;
@@ -181,6 +200,56 @@ static void zmk_rgb_underglow_effect_swirl(void) {
     state.animation_step = state.animation_step % HUE_MAX;
 }
 
+static void zmk_rgb_underglow_effect_magical_girl(void) {
+    zmk_rgb_effect_palette_cycle(pixels, STRIP_NUM_PIXELS, &zmk_rgb_palette_magical_girl,
+                                 state.animation_step, state.color.b,
+                                 CONFIG_ZMK_RGB_UNDERGLOW_BRT_MIN,
+                                 CONFIG_ZMK_RGB_UNDERGLOW_BRT_MAX);
+    state.animation_step += state.animation_speed * 96U;
+}
+
+static void zmk_rgb_underglow_effect_sakura_breath(void) {
+    zmk_rgb_effect_palette_breathe(pixels, STRIP_NUM_PIXELS, &zmk_rgb_palette_sakura,
+                                   state.animation_step, state.color.b,
+                                   CONFIG_ZMK_RGB_UNDERGLOW_BRT_MIN,
+                                   CONFIG_ZMK_RGB_UNDERGLOW_BRT_MAX);
+    state.animation_step += state.animation_speed * 64U;
+}
+
+static void zmk_rgb_underglow_effect_trans_wave(void) {
+    zmk_rgb_effect_traveling_wave(pixels, STRIP_NUM_PIXELS, &zmk_rgb_palette_trans,
+                                  state.animation_step, UINT16_MAX / 8U,
+                                  UNDERGLOW_GLOBAL_PIXEL_OFFSET, state.color.b,
+                                  CONFIG_ZMK_RGB_UNDERGLOW_BRT_MIN,
+                                  CONFIG_ZMK_RGB_UNDERGLOW_BRT_MAX);
+    state.animation_step += state.animation_speed * 128U;
+}
+
+static void zmk_rgb_underglow_effect_aurora(void) {
+    zmk_rgb_effect_traveling_wave(pixels, STRIP_NUM_PIXELS, &zmk_rgb_palette_aurora,
+                                  state.animation_step, UINT16_MAX / 12U,
+                                  UNDERGLOW_GLOBAL_PIXEL_OFFSET, state.color.b,
+                                  CONFIG_ZMK_RGB_UNDERGLOW_BRT_MIN,
+                                  CONFIG_ZMK_RGB_UNDERGLOW_BRT_MAX);
+    state.animation_step += state.animation_speed * 48U;
+}
+
+static void zmk_rgb_underglow_effect_sprinkles(void) {
+    zmk_rgb_effect_traveling_wave(pixels, STRIP_NUM_PIXELS, &zmk_rgb_palette_sprinkles,
+                                  state.animation_step, UINT16_MAX / 3U,
+                                  UNDERGLOW_GLOBAL_PIXEL_OFFSET, state.color.b,
+                                  CONFIG_ZMK_RGB_UNDERGLOW_BRT_MIN,
+                                  CONFIG_ZMK_RGB_UNDERGLOW_BRT_MAX);
+    state.animation_step += state.animation_speed * 80U;
+}
+
+static void zmk_rgb_underglow_effect_led_diagnostic(void) {
+    zmk_rgb_effect_led_diagnostic(pixels, STRIP_NUM_PIXELS, state.animation_step, state.color.b,
+                                  CONFIG_ZMK_RGB_UNDERGLOW_BRT_MIN,
+                                  CONFIG_ZMK_RGB_UNDERGLOW_BRT_MAX);
+    state.animation_step += state.animation_speed * 256U;
+}
+
 static int zmk_rgb_underglow_render(void) {
     switch (state.current_effect) {
     case UNDERGLOW_EFFECT_SOLID:
@@ -194,6 +263,24 @@ static int zmk_rgb_underglow_render(void) {
         break;
     case UNDERGLOW_EFFECT_SWIRL:
         zmk_rgb_underglow_effect_swirl();
+        break;
+    case UNDERGLOW_EFFECT_MAGICAL_GIRL:
+        zmk_rgb_underglow_effect_magical_girl();
+        break;
+    case UNDERGLOW_EFFECT_SAKURA_BREATH:
+        zmk_rgb_underglow_effect_sakura_breath();
+        break;
+    case UNDERGLOW_EFFECT_TRANS_WAVE:
+        zmk_rgb_underglow_effect_trans_wave();
+        break;
+    case UNDERGLOW_EFFECT_AURORA:
+        zmk_rgb_underglow_effect_aurora();
+        break;
+    case UNDERGLOW_EFFECT_SPRINKLES:
+        zmk_rgb_underglow_effect_sprinkles();
+        break;
+    case UNDERGLOW_EFFECT_LED_DIAGNOSTIC:
+        zmk_rgb_underglow_effect_led_diagnostic();
         break;
     }
 
